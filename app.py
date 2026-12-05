@@ -3,13 +3,13 @@ import os
 import io
 import random
 import zipfile
+import requests
 import numpy as np
 from PIL import Image, ImageDraw, ImageFont, ImageEnhance, ImageFilter
 import arabic_reshaper
 from bidi.algorithm import get_display
-from rembg import remove
 
-st.set_page_config(page_title="استوديو أغلفة الزفات", page_icon="🎬", layout="wide")
+st.set_page_config(page_title="استوديو أغلفة الزفات", page_icon="🎬", layout="centered")
 
 st.markdown("""
 <style>
@@ -49,10 +49,7 @@ def draw_music_note_icon(draw, x, y, size, color, stroke_color="#ffffff"):
     ]
     draw.polygon(flag_pts, fill=color)
 
-@st.cache_data(show_spinner="⏳ جاري عزل خلفية الفنان وتوضيح الصورة...")
-def isolate_artist_cached(image_bytes):
-    pil_img = Image.open(io.BytesIO(image_bytes)).convert("RGBA")
-    artist_rgba = remove(pil_img)
+def enhance_rgba_image(artist_rgba):
     bbox = artist_rgba.getbbox()
     if bbox:
         artist_rgba = artist_rgba.crop(bbox)
@@ -64,6 +61,27 @@ def isolate_artist_cached(image_bytes):
     enhanced = rgb_part.convert("RGBA")
     enhanced.putalpha(alpha_part)
     return enhanced
+
+@st.cache_data(show_spinner="⏳ جاري تجهيز الصورة...")
+def process_artist_image(image_bytes, mode, api_key):
+    if mode == "صورة مفرغة جاهزة (PNG شفاف)":
+        pil_img = Image.open(io.BytesIO(image_bytes)).convert("RGBA")
+        return enhance_rgba_image(pil_img)
+    else:
+        if not api_key or not api_key.strip():
+            raise ValueError("يرجى إدخال مفتاح Remove.bg API المجاني أو اختيار وضع (صورة مفرغة جاهزة).")
+        response = requests.post(
+            "https://api.remove.bg/v1.0/removebg",
+            files={"image_file": ("artist.png", image_bytes)},
+            data={"size": "auto"},
+            headers={"X-Api-Key": api_key.strip()},
+            timeout=30
+        )
+        if response.status_code == 200:
+            pil_img = Image.open(io.BytesIO(response.content)).convert("RGBA")
+            return enhance_rgba_image(pil_img)
+        else:
+            raise ValueError(f"تعذر العزل من Remove.bg (رمز {response.status_code}): تأكد من صحة المفتاح أو الرصيد المجاني.")
 
 def prepare_artist_for_canvas(raw_artist_rgba, target_height, cut_percent=85):
     orig_w, orig_h = raw_artist_rgba.size
@@ -213,55 +231,60 @@ def compose_cover(w, h, raw_artist, theme, seed, custom_bg_img, logo_img, params
 
     return final_rgb
 
-st.title("🎬 استوديو أغلفة الزفات (نسخة الويب والجوال)")
+# --- واجهة المستخدم ---
+st.title("🎬 استوديو أغلفة الزفات")
 
 if "theme_idx" not in st.session_state:
     st.session_state.theme_idx = 0
 if "seed" not in st.session_state:
     st.session_state.seed = 42
 
-col_controls, col_preview = st.columns([1.2, 1])
+bg_mode = st.radio(
+    "طريقة عزل خلفية الفنان:",
+    ["عزل تلقائي سحابي (عبر Remove.bg API)", "صورة مفرغة جاهزة (PNG شفاف)"]
+)
 
-with col_controls:
-    artist_file = st.file_uploader("🖼️ 1. ارفع صورة الفنان", type=["jpg", "jpeg", "png", "webp"])
-    
-    c1, c2 = st.columns(2)
-    with c1:
-        format_choice = st.radio("وضع المعاينة والتوليد:", ["طولي (1080×1920)", "عرضي (1920×1080)"])
-    with c2:
-        if st.button("🔄 تغيير الخلفية والإضاءة"):
-            st.session_state.theme_idx = (st.session_state.theme_idx + 1) % len(THEMES)
-            st.session_state.seed = random.randint(1, 99999)
+api_key = ""
+if bg_mode == "عزل تلقائي سحابي (عبر Remove.bg API)":
+    api_key = st.text_input("🔑 مفتاح Remove.bg API المجاني", type="password", help="احصل عليه مجاناً من remove.bg/api")
 
-    is_horiz = "عرضي" in format_choice
-    default_art_x, default_txt_x, default_txt_y = (75, 33, 42) if is_horiz else (50, 50, 60)
+artist_file = st.file_uploader("🖼️ 1. ارفع صورة الفنان", type=["jpg", "jpeg", "png", "webp"])
 
-    with st.expander("⚙️ ضبط الأحجام والمواقع", expanded=True):
-        s1, s2, s3 = st.columns(3)
-        font_size = s1.slider("حجم الخط", 50, 200, 115)
-        txt_y = s2.slider("ارتفاع النص %", 25, 82, default_txt_y)
-        cut_pct = s3.slider("إظهار الصورة %", 50, 100, 85)
+c1, c2 = st.columns(2)
+with c1:
+    format_choice = st.radio("المقاس:", ["طولي (1080×1920)", "عرضي (1920×1080)"])
+with c2:
+    if st.button("🔄 تغيير الخلفية والإضاءة", use_container_width=True):
+        st.session_state.theme_idx = (st.session_state.theme_idx + 1) % len(THEMES)
+        st.session_state.seed = random.randint(1, 99999)
 
-        s4, s5 = st.columns(2)
-        art_x = s4.slider("↔️ موقع الصورة", 10, 90, default_art_x)
-        txt_x = s5.slider("↔️ موقع النص", 10, 90, default_txt_x)
+is_horiz = "عرضي" in format_choice
+default_art_x, default_txt_x, default_txt_y = (75, 33, 42) if is_horiz else (50, 50, 60)
 
-        use_custom_color = st.checkbox("تخصيص لون النص يدوياً")
-        custom_color = st.color_picker("اختر لون النص", "#2c181e")
+with st.expander("⚙️ ضبط الأحجام والمواقع", expanded=False):
+    font_size = st.slider("حجم الخط", 50, 200, 115)
+    txt_y = st.slider("ارتفاع النص %", 25, 82, default_txt_y)
+    cut_pct = st.slider("إظهار الصورة %", 50, 100, 85)
+    art_x = st.slider("↔️ موقع الصورة", 10, 90, default_art_x)
+    txt_x = st.slider("↔️ موقع النص", 10, 90, default_txt_x)
+    use_custom_color = st.checkbox("تخصيص لون النص يدوياً")
+    custom_color = st.color_picker("اختر لون النص", "#2c181e")
 
-    top_word = st.text_input("1. النوع (زفة / شيلة)", value="زفة")
-    names_text = st.text_area("2. أسماء الزفات (كل اسم في سطر)", value="نجمة سهيل\nتشوم الشمس\nانتي غير", height=120)
-    artist_line = st.text_input("3. غناء الفنان", value="غناء : حسين الجسمي")
+top_word = st.text_input("1. النوع (زفة / شيلة)", value="زفة")
+names_text = st.text_area("2. أسماء الزفات (كل اسم في سطر)", value="نجمة سهيل\nتشوم الشمس\nانتي غير", height=110)
+artist_line = st.text_input("3. غناء الفنان", value="غناء : حسين الجسمي")
 
-    with st.expander("⭐ إضافة شعار أو خلفية مخصصة (اختياري)"):
-        logo_file = st.file_uploader("رفع الشعار (PNG شفاف)", type=["png", "jpg", "jpeg", "webp"])
-        logo_size = st.slider("حجم الشعار", 120, 1000, 550)
-        custom_bg_file = st.file_uploader("رفع خلفية جاهزة بدلاً من التلقائية", type=["jpg", "jpeg", "png", "webp"])
+with st.expander("⭐ إضافة شعار أو خلفية مخصصة (اختياري)"):
+    logo_file = st.file_uploader("رفع الشعار (PNG شفاف)", type=["png", "jpg", "jpeg", "webp"])
+    logo_size = st.slider("حجم الشعار", 120, 1000, 550)
+    custom_bg_file = st.file_uploader("رفع خلفية جاهزة بدلاً من التلقائية", type=["jpg", "jpeg", "png", "webp"])
 
-with col_preview:
-    st.subheader("👁️ معاينة الغلاف المباشرة")
-    if artist_file is not None:
-        raw_artist = isolate_artist_cached(artist_file.getvalue())
+st.divider()
+st.subheader("👁️ معاينة الغلاف المباشرة")
+
+if artist_file is not None:
+    try:
+        raw_artist = process_artist_image(artist_file.getvalue(), bg_mode, api_key)
         logo_img = Image.open(logo_file).convert("RGBA") if logo_file else None
         custom_bg_img = Image.open(custom_bg_file) if custom_bg_file else None
 
@@ -278,7 +301,6 @@ with col_preview:
         preview_img = compose_cover(w, h, raw_artist, THEMES[st.session_state.theme_idx], st.session_state.seed, custom_bg_img, logo_img, params)
         st.image(preview_img, use_container_width=True)
 
-        st.divider()
         if st.button(f"🚀 توليد ({len(titles)}) غلاف وتجهيزهم للتحميل", type="primary", use_container_width=True):
             if not titles:
                 st.warning("يرجى كتابة اسم واحد على الأقل.")
@@ -292,7 +314,7 @@ with col_preview:
                         theme_item = random.choice(THEMES)
                         seed_item = random.randint(1, 99999)
                         img_out = compose_cover(w, h, raw_artist, theme_item, seed_item, custom_bg_img, logo_img, p_item)
-                        
+
                         img_bytes = io.BytesIO()
                         img_out.save(img_bytes, format="JPEG", quality=95)
                         safe_name = "".join(c for c in title if c.isalnum() or c in (" ", "-", "_")).strip() or f"zaffa_{idx+1}"
@@ -307,5 +329,7 @@ with col_preview:
                     mime="application/zip",
                     use_container_width=True
                 )
-    else:
-        st.info("👈 ارفع صورة الفنان من القائمة لتبدأ المعاينة المباشرة هنا.")
+    except Exception as e:
+        st.error(str(e))
+else:
+    st.info("👆 ارفع صورة الفنان بالأعلى لتبدأ المعاينة المباشرة هنا.")
