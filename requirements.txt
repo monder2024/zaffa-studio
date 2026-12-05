@@ -1,6 +1,6 @@
 streamlit
-rembg[cpu]
 pillow
 numpy
 arabic-reshaper
 python-bidi
+requests
