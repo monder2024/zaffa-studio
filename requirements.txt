@@ -1,6 +1,5 @@
 streamlit
 pillow
-numpy
+requests
 arabic-reshaper
 python-bidi
-requests
